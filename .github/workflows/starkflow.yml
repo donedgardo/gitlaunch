@@ -1,0 +1,136 @@
+# Accessibility audit with Stark (stark-contrast/accessibility-check-action).
+#
+# The file name is not ours to choose: Stark Projects looks for
+# .github/workflows/starkflow.yml on the default branch and launches it with
+# workflow_dispatch, passing a Stark token and a display title. That is the
+# only way results reach the Stark dashboard (account.getstark.co/projects).
+#
+# It also runs on every pull request to main, with no token, so a regression
+# shows up in review rather than in the next scan someone remembers to start.
+#
+# Advisory, not a gate: the action catches every scan error and never fails
+# the job (min_score only logs a warning). Read the results in the job summary.
+name: Stark Web Audit
+run-name: ${{ github.event.inputs.display-title || format('Accessibility audit — {0}', github.ref_name) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      # Sends this scan's results back to Stark.
+      token:
+        description: "Stark token"
+        required: true
+      # Lets Stark identify this scan.
+      display-title:
+        description: "Display title"
+        required: true
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  accessibility-audit:
+    name: Accessibility Audit
+    runs-on: ubuntu-latest
+    services:
+      # Throwaway: created for this job and gone after it, which is the only
+      # reason the seeded user below may have a password written in the repo.
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    # The app's config, as the Integration Tests job in ci.yml sets it. The Stark
+    # steps run in their own container on the job's network, so they reach
+    # MongoDB by its service name; the seed step runs on the runner and
+    # overrides this with localhost.
+    env:
+      MONGODB_URI: mongodb://mongodb:27017
+      PORT: 3051
+      PUBLIC_URL: http://localhost:3051
+      COOKIE_SECRET_SIGNATURE: test-secret-for-a11y
+      ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
+      STRIPE_SECRET_KEY: sk_test_a11y_dummy
+      GH_APP_ID: "123456"
+      GH_APP_CLIENT_ID: test-client-id
+      GH_APP_CLIENT_SECRET: test-client-secret
+      GH_APP_PRIVATE_KEY: test-private-key
+      GH_APP_NAME: test-app
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+
+      # Installed and built once here; both Stark steps reuse the workspace.
+      - name: Install dependencies and build CSS
+        run: yarn install --frozen-lockfile && yarn tailwind
+
+      # One verified user owning an account with a service and builds in every
+      # status. Its outputs carry the generated service id into the URLs below.
+      - name: Seed the signed-in fixture
+        id: seed
+        env:
+          MONGODB_URI: mongodb://localhost:27017
+        run: npx tsx scripts/seedA11yFixture.ts
+
+      - name: Audit public pages
+        uses: stark-contrast/accessibility-check-action@3.1.1
+        with:
+          # Empty on pull requests: the scan still runs, it just isn't
+          # reported to Stark Projects.
+          token: ${{ github.event.inputs.token }}
+          # e2e/server.ts runs the real server with GitHub mocked at the network
+          # edge, so it starts without real GitHub App credentials.
+          serve: "npx tsx e2e/server.ts"
+          wait_time: 20000
+          urls: |-
+            http://localhost:3051/
+            http://localhost:3051/docs
+            http://localhost:3051/login
+            http://localhost:3051/signup
+            http://localhost:3051/privacy
+            http://localhost:3051/terms
+          scan_delay: 500
+          viewport: "1280x800"
+
+      # Signs in once through the real login form and reuses that session for
+      # every URL, so the login route's 5-per-minute limit is never reached.
+      - name: Audit signed-in pages
+        uses: stark-contrast/accessibility-check-action@3.1.1
+        with:
+          token: ${{ github.event.inputs.token }}
+          serve: "npx tsx e2e/server.ts"
+          wait_time: 20000
+          requires_page_auth: true
+          login_page_url: http://localhost:3051/login
+          username: ${{ steps.seed.outputs.email }}
+          password: ${{ steps.seed.outputs.password }}
+          username_selector: "#email"
+          password_selector: "#password"
+          submit_button_selector: 'form[action="/auth/login"] button[type="submit"]'
+          urls: |-
+            http://localhost:3051/dashboard/${{ steps.seed.outputs.service_name }}
+            http://localhost:3051/dashboard/analytics
+            http://localhost:3051/services/${{ steps.seed.outputs.service_id }}/settings
+            http://localhost:3051/services/${{ steps.seed.outputs.service_id }}/flags
+            http://localhost:3051/services/${{ steps.seed.outputs.service_id }}/metrics
+            http://localhost:3051/onboarding/plan-selection
+            http://localhost:3051/onboarding/service
+            http://localhost:3051/settings/api-keys
+            http://localhost:3051/settings/github
+            http://localhost:3051/settings/jenkins
+            http://localhost:3051/settings/team
+            http://localhost:3051/settings/billing
+          scan_delay: 500
+          viewport: "1280x800"
