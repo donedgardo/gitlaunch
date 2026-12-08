@@ -13,11 +13,13 @@ import { ServiceRepository } from "../src/repositories/serviceRepository";
 import { BuildRepository } from "../src/repositories/buildRepository";
 import { PasswordService } from "../src/services/auth/passwordService";
 import { ensureAccountForUser } from "../src/services/auth/accountBootstrap";
+import { DeploymentStatus } from "../src/services/service/deploymentStatus";
 
 describe("seedA11yFixture", () => {
   let mongoServer: MongoMemoryServer;
   let client: MongoClient;
   let db: Db;
+  let databases = 0;
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -31,7 +33,7 @@ describe("seedA11yFixture", () => {
   });
 
   beforeEach(async () => {
-    db = client.db(`a11y-${Date.now()}-${Math.random()}`);
+    db = client.db(`a11y-${++databases}`);
   });
 
   it("should seed a verified user who can sign in with the fixture credentials", async () => {
@@ -63,7 +65,7 @@ describe("seedA11yFixture", () => {
     expect(signIn.accountId.equals(fixture.accountId)).toBe(true);
   });
 
-  it("should give the account a service with deployed builds to show on the dashboard", async () => {
+  it("should give the account a configured service with deployed builds to show on the dashboard", async () => {
     // When the fixture is seeded
     const fixture = await seedA11yFixture(db, { saltRounds: 4 });
 
@@ -73,6 +75,9 @@ describe("seedA11yFixture", () => {
     );
     expect(services.map((s) => s.name)).toEqual([fixture.serviceName]);
     expect(services[0]._id.equals(fixture.serviceId)).toBe(true);
+    // ...with its deploy workflow set up, so the board shows builds rather
+    // than the setup guide
+    expect(services[0].workflowConfigured).toBe(true);
 
     // And the service has builds, at least one of them live somewhere
     const builds = await new BuildRepository(db).findByAccountAndService(
@@ -81,7 +86,9 @@ describe("seedA11yFixture", () => {
     );
     expect(builds.length).toBeGreaterThan(1);
     expect(
-      builds.some((b) => Object.values(b.deployments).includes("deployed")),
+      builds.some((b) =>
+        Object.values(b.deployments).includes(DeploymentStatus.DEPLOYED),
+      ),
     ).toBe(true);
   });
 
